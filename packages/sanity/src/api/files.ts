@@ -33,12 +33,12 @@ export function updateDistributionSettings(basePath:string, staticPath:string) {
   // mkdirSync(dst, {recursive: true});
 }
 
-type Session = { id: string, downloaded: number, skipped: number, total: number };
+type Session = { id: string, downloaded: number, skipped: number, total: number, failed: string[] };
 const sessions = new Map<string, Session>();
 let currentSessionId = 'default';
 
 function getSession(id: string): Session {
-  if (!sessions.has(id)) sessions.set(id, { id, downloaded: 0, skipped: 0, total: 0 });
+  if (!sessions.has(id)) sessions.set(id, { id, downloaded: 0, skipped: 0, total: 0, failed: [] });
   return sessions.get(id)!;
 }
 
@@ -49,22 +49,24 @@ function getSession(id: string): Session {
  */
 export function initDownloadSession(id = 'default') {
   currentSessionId = id;
-  sessions.set(id, { id, downloaded: 0, skipped: 0, total: 0 });
+  sessions.set(id, { id, downloaded: 0, skipped: 0, total: 0, failed: [] });
 }
 
 const completionTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 function printProgress(s: Session) {
-  process.stdout.write(`\r⬇️  [${s.id}] ${s.downloaded} downloaded, ${s.skipped} cached...`);
+  const failedSuffix = s.failed.length ? `, ${s.failed.length} FAILED` : '';
+  process.stdout.write(`\r⬇️  [${s.id}] ${s.downloaded} downloaded, ${s.skipped} cached${failedSuffix}...`);
 
   // Defer the completion check so all synchronous downloadFile calls in the
   // same tick finish incrementing total before we decide we're done.
   if (completionTimers.has(s.id)) clearTimeout(completionTimers.get(s.id)!);
   completionTimers.set(s.id, setTimeout(() => {
     completionTimers.delete(s.id);
-    const done = s.downloaded + s.skipped;
+    const done = s.downloaded + s.skipped + s.failed.length;
     if (done === s.total && s.total > 0) {
-      process.stdout.write(`\r✅ [${s.id}] ${s.downloaded} downloaded, ${s.skipped} cached    \n`);
+      const icon = s.failed.length ? '⚠️' : '✅';
+      process.stdout.write(`\r${icon} [${s.id}] ${s.downloaded} downloaded, ${s.skipped} cached${failedSuffix}    \n`);
     }
   }, 0));
 }
@@ -81,10 +83,27 @@ function onSkipped(id: string) {
   printProgress(s);
 }
 
+function onFailed(id: string, fileName: string) {
+  const s = getSession(id);
+  s.failed.push(fileName);
+  printProgress(s);
+}
+
 export function getSessionProgress() {
   const s = getSession(currentSessionId);
   if(s.total === 0) return 1;
-  return (s.downloaded + s.skipped) / s.total;
+  return (s.downloaded + s.skipped + s.failed.length) / s.total;
+}
+
+/**
+ * Filenames that failed to download after exhausting retries, for the given
+ * session (defaults to whichever session is currently active). Check this
+ * after the getSessionProgress() polling loop reaches 1 — a non-empty array
+ * means some files were never actually written, and the build should fail
+ * loudly rather than silently ship pages referencing missing assets.
+ */
+export function getSessionFailures(id: string = currentSessionId): string[] {
+  return getSession(id).failed;
 }
 
 /**
@@ -97,14 +116,42 @@ function checkPath() {
   }
 }
 
+// Delays (ms) between attempts after the first, for transient network
+// flakiness during bulk downloads (e.g. a cold rebuild fetching 1000s of
+// images at once). Total 4 attempts (1 initial + 3 retries).
+const RETRY_DELAYS = [300, 600, 1200];
+
+async function fetchWithRetry(url: string): Promise<Response> {
+  let lastError: unknown;
+  for (let i = 0; i <= RETRY_DELAYS.length; i++) {
+    try {
+      return await fetch(url);
+    } catch (error) {
+      lastError = error;
+      if (i < RETRY_DELAYS.length) {
+        await new Promise(resolve => setTimeout(resolve, RETRY_DELAYS[i]));
+      }
+    }
+  }
+  throw lastError;
+}
+
 const downloadPromises = new Map<string, Promise<void>>();
 
+// Never rejects — a failure after exhausting retries is recorded via
+// onFailed() and swallowed here, not thrown, so this stays safe to call
+// fire-and-forget (see downloadFile below) without risking an unhandled
+// promise rejection crashing the build.
 async function doDownload(url, fileName, sessionId: string) {
   const destination = path.resolve(dst, fileName);
 
   if (downloadPromises.has(fileName)) {
-    await downloadPromises.get(fileName);
-    onDownloaded(sessionId);
+    try {
+      await downloadPromises.get(fileName);
+      onDownloaded(sessionId);
+    } catch {
+      onFailed(sessionId, fileName);
+    }
     return;
   }
 
@@ -115,26 +162,28 @@ async function doDownload(url, fileName, sessionId: string) {
 
   const downloadPromise = (async () => {
     try {
-      const res = await fetch(url);
+      const res = await fetchWithRetry(url);
       const fileStream = createWriteStream(destination, { flags: 'wx' });
       //@ts-ignore
       await finished(Readable.fromWeb(res.body).pipe(fileStream));
-      onDownloaded(sessionId);
-    } catch (error) {
-      if (error.code === 'EEXIST') {
-        onDownloaded(sessionId);
-      } else {
-        console.log(`Error downloading ${fileName}:`, error.message);
-        getSession(sessionId).total--;
-        throw error;
-      }
     } finally {
       downloadPromises.delete(fileName);
     }
   })();
 
   downloadPromises.set(fileName, downloadPromise);
-  await downloadPromise;
+
+  try {
+    await downloadPromise;
+    onDownloaded(sessionId);
+  } catch (error) {
+    if (error.code === 'EEXIST') {
+      onDownloaded(sessionId);
+    } else {
+      console.error(`Failed to download ${fileName} after retries:`, error.message);
+      onFailed(sessionId, fileName);
+    }
+  }
 }
 
 /**
@@ -154,7 +203,7 @@ export const downloadFile = (async (url, fileName) => {
     return `${settings.staticPath}/${fileName}`;
   }
 
-  doDownload(url, fileName, sessionId); // fire and forget
+  doDownload(url, fileName, sessionId); // fire and forget — safe, doDownload never rejects
 
   return `${settings.staticPath}/${fileName}`;
 });
@@ -175,7 +224,7 @@ export const downloadFileSync = (async (url, fileName) => {
     return `${settings.staticPath}/${fileName}`;
   }
 
-  const res = await fetch(url);
+  const res = await fetchWithRetry(url);
 
   const destination = path.resolve(dst, fileName);
   const fileStream = createWriteStream(destination, { flags: 'wx' });
