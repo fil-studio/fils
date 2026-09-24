@@ -1,7 +1,7 @@
 import { Readable } from 'stream';
 import { finished } from 'stream/promises';
 import path from "path";
-import { createWriteStream, existsSync, mkdirSync } from 'fs';
+import { createWriteStream, existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { imageUrl, SanityImageParams } from './image';
 import { sanityClient } from './client';
 
@@ -116,6 +116,56 @@ function checkPath() {
   }
 }
 
+// Tracks which asset "version" (Sanity's own assetId — a content-derived
+// hash, so a genuinely new upload always gets a genuinely new one) last
+// produced the file currently sitting at a given fileName. Only meaningful
+// for downloads given an explicit versionKey (see downloadFile/downloadAsset
+// below) — a plain existsSync check is otherwise sufficient, since a default
+// {assetId}.{ext} filename already IS the version, baked into the name
+// itself. Without this, a caller passing its own stable custom fileName
+// (e.g. a slug that stays the same across re-uploads) would silently keep
+// serving whatever was downloaded the FIRST time forever, since existsSync
+// alone can't tell "same name, old content" apart from "same name, still
+// current" — this is what makes that safe.
+//
+// Persisted as JSON right inside the downloads folder (dst) so it survives
+// across builds exactly the same way the downloaded files themselves do — a
+// CI cache step covering that folder covers this for free too, no separate
+// cache path needed. It does then need to be kept off the live deploy
+// itself — see @fil-studio/hosted-clients' [ignore] setting.
+const MANIFEST_FILENAME = '.manifest.json';
+let manifest: Record<string, string> | null = null;
+
+function loadManifest(): Record<string, string> {
+  if (manifest) return manifest;
+  try {
+    manifest = JSON.parse(readFileSync(path.resolve(dst, MANIFEST_FILENAME), 'utf8'));
+  } catch {
+    manifest = {};
+  }
+  return manifest!;
+}
+
+function saveManifest() {
+  if (!manifest) return;
+  checkPath();
+  writeFileSync(path.resolve(dst, MANIFEST_FILENAME), JSON.stringify(manifest));
+}
+
+// No versionKey given → true (bare existsSync is enough, matches the
+// original behavior exactly). versionKey given → only true if the manifest
+// agrees the file on disk is still that exact version.
+function isVersionCurrent(fileName: string, versionKey?: string): boolean {
+  if (!versionKey) return true;
+  return loadManifest()[fileName] === versionKey;
+}
+
+function recordVersion(fileName: string, versionKey?: string) {
+  if (!versionKey) return;
+  loadManifest()[fileName] = versionKey;
+  saveManifest();
+}
+
 // Delays (ms) between attempts after the first, for transient network
 // flakiness during bulk downloads (e.g. a cold rebuild fetching 1000s of
 // images at once). Total 4 attempts (1 initial + 3 retries).
@@ -142,7 +192,7 @@ const downloadPromises = new Map<string, Promise<void>>();
 // onFailed() and swallowed here, not thrown, so this stays safe to call
 // fire-and-forget (see downloadFile below) without risking an unhandled
 // promise rejection crashing the build.
-async function doDownload(url, fileName, sessionId: string) {
+async function doDownload(url, fileName, sessionId: string, versionKey?: string) {
   const destination = path.resolve(dst, fileName);
 
   if (downloadPromises.has(fileName)) {
@@ -155,7 +205,7 @@ async function doDownload(url, fileName, sessionId: string) {
     return;
   }
 
-  if(existsSync(destination)) {
+  if(existsSync(destination) && isVersionCurrent(fileName, versionKey)) {
     onDownloaded(sessionId);
     return;
   }
@@ -163,9 +213,17 @@ async function doDownload(url, fileName, sessionId: string) {
   const downloadPromise = (async () => {
     try {
       const res = await fetchWithRetry(url);
-      const fileStream = createWriteStream(destination, { flags: 'wx' });
+      // 'wx' (original behavior, unversioned): fails loudly on a genuine
+      // collision — two processes racing to write the same brand-new file —
+      // caught below and treated as "someone else already got it, fine".
+      // 'w' (versioned): we've already decided above this needs a fresh
+      // write regardless of whatever's currently at destination — 'wx'
+      // would just throw EEXIST on the stale file and get swallowed by that
+      // same catch, silently keeping the OLD content forever.
+      const fileStream = createWriteStream(destination, { flags: versionKey ? 'w' : 'wx' });
       //@ts-ignore
       await finished(Readable.fromWeb(res.body).pipe(fileStream));
+      recordVersion(fileName, versionKey);
     } finally {
       downloadPromises.delete(fileName);
     }
@@ -190,20 +248,26 @@ async function doDownload(url, fileName, sessionId: string) {
  * Generic download from URL. Must be called by all utils
  * @param url URL to file
  * @param fileName file's name in your static folder
+ * @param versionKey Optional cache-correctness key (e.g. Sanity's own
+ *   assetId) for when fileName is a stable custom name rather than one that
+ *   already encodes the asset's identity (like the default {assetId}.{ext}
+ *   downloadAsset uses). Without this, a stable custom fileName has no way
+ *   to tell "still the same file" apart from "was replaced, needs
+ *   re-downloading" — see isVersionCurrent's own comment.
  * @returns url string to site's path. i.e. /assets/files/image.webp
  */
-export const downloadFile = (async (url, fileName) => {
+export const downloadFile = (async (url, fileName, versionKey?: string) => {
   const sessionId = currentSessionId; // capture at call time
   checkPath();
   getSession(sessionId).total++;
 
   const fullPath = path.resolve(dst, fileName);
-  if(existsSync(fullPath)) {
+  if(existsSync(fullPath) && isVersionCurrent(fileName, versionKey)) {
     onSkipped(sessionId);
     return `${settings.staticPath}/${fileName}`;
   }
 
-  doDownload(url, fileName, sessionId); // fire and forget — safe, doDownload never rejects
+  doDownload(url, fileName, sessionId, versionKey); // fire and forget — safe, doDownload never rejects
 
   return `${settings.staticPath}/${fileName}`;
 });
@@ -212,14 +276,16 @@ export const downloadFile = (async (url, fileName) => {
  * Generic download from URL. Must be called by all utils
  * @param url URL to file
  * @param fileName file's name in your static folder
+ * @param versionKey Optional cache-correctness key — see downloadFile's own
+ *   doc comment.
  * @returns url string to site's path. i.e. /assets/files/image.webp
  */
-export const downloadFileSync = (async (url, fileName) => {
+export const downloadFileSync = (async (url, fileName, versionKey?: string) => {
   const sessionId = currentSessionId; // capture at call time
   checkPath();
   getSession(sessionId).total++;
 
-  if(existsSync(path.resolve(dst, fileName))) {
+  if(existsSync(path.resolve(dst, fileName)) && isVersionCurrent(fileName, versionKey)) {
     onSkipped(sessionId);
     return `${settings.staticPath}/${fileName}`;
   }
@@ -227,9 +293,11 @@ export const downloadFileSync = (async (url, fileName) => {
   const res = await fetchWithRetry(url);
 
   const destination = path.resolve(dst, fileName);
-  const fileStream = createWriteStream(destination, { flags: 'wx' });
+  // See doDownload's own comment on 'wx' vs 'w'.
+  const fileStream = createWriteStream(destination, { flags: versionKey ? 'w' : 'wx' });
   //@ts-ignore
   await finished(Readable.fromWeb(res.body).pipe(fileStream));
+  recordVersion(fileName, versionKey);
   setTimeout(() => {
     onDownloaded(sessionId);
   }, 100);
@@ -348,11 +416,19 @@ export async function getImageSrcSet(
 /**
  * Generic Sanity's Asset download
  * @param asset Sanity's asset
+ * @param fileName Optional custom filename (e.g. a document's own slug) —
+ *   defaults to Sanity's own {assetId}.{extension}. Caching stays correct
+ *   either way: the asset's own assetId is passed through as the download's
+ *   versionKey automatically, so replacing the underlying file (a new
+ *   upload, same custom fileName) is detected and re-downloaded rather than
+ *   silently serving the old content forever — see downloadFile's own doc
+ *   comment.
  * @returns url string to site's path. i.e. /assets/files/image.webp
  */
-export async function downloadAsset(asset) {
+export async function downloadAsset(asset, fileName?: string) {
   const file = await sanityClient.getDocument(asset._ref);
-  return downloadFile(file.url, `${file.assetId}.${file.extension}`);
+  const name = fileName ?? `${file.assetId}.${file.extension}`;
+  return downloadFile(file.url, name, file.assetId);
 }
 
 /**
@@ -372,9 +448,12 @@ export async function getImageFileSync(img, options:SanityImageParams, suffix=""
 /**
  * Generic Sanity's Asset download
  * @param asset Sanity's asset
+ * @param fileName Optional custom filename — see downloadAsset's own doc
+ *   comment.
  * @returns url string to site's path. i.e. /assets/files/image.webp
  */
-export async function downloadAssetSync(asset) {
+export async function downloadAssetSync(asset, fileName?: string) {
   const file = await sanityClient.getDocument(asset._ref);
-  return await downloadFileSync(file.url, `${file.assetId}.${file.extension}`);
+  const name = fileName ?? `${file.assetId}.${file.extension}`;
+  return await downloadFileSync(file.url, name, file.assetId);
 }
