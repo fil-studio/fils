@@ -1,11 +1,20 @@
-# @fils/sanity
-Front-End Utils for Sanity Back-Ends.
+# @fils/sanity-components
 
-You will need top have a `.env` file properly set up in your project.
+⚠️ **Deprecated.** This package has been superseded by
+[`@fil-studio/sanity`](https://github.com/fil-studio/sanity-studio), a
+private package published to GitHub Packages. All of this package's
+components have moved there, plus new patterns (a `link` widget, a
+configurable `markupText` field, a Slugs API, structure/admin helpers, a
+better `isDev`). Existing consumers pinned to a version of this package will
+keep working — this is not being unpublished — but new projects should use
+`@fil-studio/sanity` instead, and existing consumers should migrate when
+convenient.
+
+---
+
+Back-End Components for Sanity Studios.
 
 This is part of a series of packages that we use in our studio for personal and commercial web & [THREEjs](https://threejs.org) based work. It might remain undocumented for a long while but feel free to try it out!
-
-This package is discontinued. Back-End components & our publishing workflow will be moved into a private NPM package at GitHub.
 
 ### License
 © Copyright 2025, fil studio
