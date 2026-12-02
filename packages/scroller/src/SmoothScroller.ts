@@ -20,7 +20,8 @@ const DEFAULT_OPTIONS:SmoothScrollerParameters = {
   wheelForce: 1,
   wheelMax: 100,
   easing: .16,
-  customSizeRef: null
+  customSizeRef: null,
+  useNative: false
 }
 
 export interface SmoothScrollerParameters {
@@ -28,6 +29,7 @@ export interface SmoothScrollerParameters {
   wheelMax?:number;
   easing?:number;
   customSizeRef?:HTMLElement;
+  useNative?:boolean;
 }
 
 export class SmoothScroller {
@@ -74,6 +76,7 @@ export class SmoothScroller {
         const target = s.target;
         const index = parseInt(target.getAttribute('scroller-index'));
         const section = this.sections[index];
+        if(!section) continue;
         if(s.isIntersecting) section.onVisible();
         else section.onHidden();
       }
@@ -88,9 +91,11 @@ export class SmoothScroller {
 
     this._onWheelEvent = this.wheelUpdate.bind(this);
 
-    target.addEventListener('wheel', this._onWheelEvent, {
-      passive: false
-    });
+    if(!this.parameters.useNative) {
+      target.addEventListener('wheel', this._onWheelEvent, {
+        passive: false
+      });
+    }
 
     target.onscroll = () => {
       if(this.isSmooth) return;
@@ -107,9 +112,13 @@ export class SmoothScroller {
   }
 
   removeSection(section:SmoothScrollerSection) {
-    if(this.sections.indexOf(section) === -1) return;
-    this.sections.splice(this.sections.indexOf(section), 1);
+    const idx = this.sections.indexOf(section);
+    if(idx === -1) return;
     this.iObserver.unobserve(section.dom);
+    this.sections.splice(idx, 1);
+    for(let i = idx; i < this.sections.length; i++) {
+      this.sections[i].dom.setAttribute('scroller-index', `${i}`);
+    }
   }
 
   updateScrollLimit() {
@@ -143,8 +152,8 @@ export class SmoothScroller {
   }
 
   protected wheelUpdate(event:WheelEvent) {
-    event.preventDefault();
     if(!this.enabled) return;
+    event.preventDefault();
     const d = event.deltaY;
     // console.log(d);
     let wd = d * this.parameters.wheelForce;
@@ -156,10 +165,27 @@ export class SmoothScroller {
     // this.targetPosition = MathUtils()
   }
 
+  set useNative(value:boolean) {
+    if(this.parameters.useNative === value) return;
+    this.parameters.useNative = value;
+    if(value) {
+      this.target.removeEventListener('wheel', this._onWheelEvent);
+      this.isSmooth = false;
+      this.needsUpdate = false;
+    } else {
+      this.target.addEventListener('wheel', this._onWheelEvent, { passive: false });
+    }
+  }
+
+  get useNative():boolean {
+    return this.parameters.useNative;
+  }
+
   set enabled(value:boolean) {
     this._enabled = value;
     const t = this.target === window ? document.body : this.target as HTMLElement;
-    t.setAttribute("scroll-disabled", value ? "false" : "true");
+    if(value) t.removeAttribute('scroll-disabled');
+    else t.setAttribute("scroll-disabled", "");
   }
 
   get enabled():boolean {
@@ -171,12 +197,19 @@ export class SmoothScroller {
     // window.scrollTo(0, 0);
     this.updateScrollLimit();
     this.targetPosition = MathUtils.clamp(this.targetPosition, 0, this.limit);
-    this.needsUpdate = true;
+
+    if(!this.parameters.useNative) {
+      this.needsUpdate = true;
+    }
 
     for(const section of this.sections) section.resize();
   }
 
-  scrollTo(value:number) {
+  scrollTo(value:number, behavior:ScrollBehavior = 'smooth') {
+    if(this.parameters.useNative) {
+      this.target.scrollTo({ top: value, behavior });
+      return;
+    }
     this.targetPosition = value;
     this.isSmooth = true;
   }
@@ -196,6 +229,13 @@ export class SmoothScroller {
   }
 
   update() {
+    if(this.parameters.useNative) {
+      for(let i=0,len=this.sections.length; i<len; i++) {
+        this.sections[i].update();
+      }
+      return;
+    }
+
     if(this.needsUpdate) {
       this.targetPosition = MathUtils.clamp(this.targetPosition, 0, this.limit);
       this.currentPosition = this.targetPosition;

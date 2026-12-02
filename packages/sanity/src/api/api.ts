@@ -15,12 +15,44 @@ export async function getPage(id:string) {
 	return docs;
 }
 
-export async function getPosts(id:string, order:string = "asc") {
+type GetPostsOptions = { order?: string; filter?: string };
+
+export async function getPosts(id:string, orderOrOptions: string | GetPostsOptions = "asc") {
+    let order: string;
+    let extraFilter: string = "";
+
+    if (typeof orderOrOptions === 'object') {
+        order = orderOrOptions.order ?? "asc";
+        extraFilter = orderOrOptions.filter ?? "";
+    } else {
+        order = orderOrOptions;
+    }
+
     const o = (order === 'asc' || order === 'desc') ? `_createdAt ${order}` : order;
-	const filter = groq`*[_type == "${id}" && !(_id match "*drafts*") ] | order(${o})`;
+    const extra = extraFilter ? ` && ${extraFilter}` : "";
+	const filter = groq`*[_type == "${id}" && !(_id match "*drafts*")${extra}] | order(${o})`;
 	const docs = await sanityClient.fetch(filter).catch((err) => console.error(err));
 	if (!docs) return [];
 	return docs;
+}
+
+/**
+ * Deletes all image and file assets that are not referenced by any document.
+ * Safe to run after a deploy — unreferenced assets are orphans left by
+ * replaced uploads. Returns the number of assets deleted.
+ */
+export async function cleanUnusedAssets(): Promise<number> {
+  const assets = await sanityClient.fetch<{_id: string; _type: string; originalFilename?: string}[]>(
+    `*[_type in ["sanity.imageAsset", "sanity.fileAsset"] && !defined(*[references(^._id)][0])]{_id, _type, originalFilename}`
+  )
+  if (!assets.length) {
+    console.log('No unused assets found.')
+    return 0
+  }
+  console.log(`Deleting ${assets.length} unused asset(s)…`)
+  await Promise.all(assets.map(a => sanityClient.delete(a._id)))
+  console.log(`✅ Deleted ${assets.length} unused asset(s).`)
+  return assets.length
 }
 
 export async function deletePost(type:string, id:string) {

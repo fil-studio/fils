@@ -89,10 +89,6 @@ class Emitter {
 }
 
 /*
- * To-Do: Space optimization 
-*/
-
-/*
  * Physics Class
  */
 
@@ -151,9 +147,38 @@ class Physics {
 		// shoot new particles?
 		if (this.emitter !== null) this.emitter.update();
 
-		// To-Do : Spaces optimisation
-
+		// Broad-phase neighbor queries (an all-pairs O(n²) scan is the usual
+		// bottleneck for a Behaviour/Constraint that compares particles
+		// against each other, e.g. separation/collision) are the individual
+		// effector's own concern, not Physics' — see the Space class for a
+		// spatial hash any Behaviour/Constraint can build in prepare() and
+		// query in apply() to avoid that O(n²) scan.
 		this.applyEffectors(this.behaviours, this.particles);
+
+		// Integrate BEFORE constraints/springs, not after (see v0.1.0 note
+		// below) — this matches the standard Verlet-integration technique
+		// (apply forces, integrate position, THEN relax constraints against
+		// the newly-integrated position, optionally over several iterations
+		// via constraintIterations/springIterations). Doing it the other way
+		// around — as this method used to, up to v0.0.x — fed any position
+		// correction a constraint/spring made straight into that SAME
+		// particle's own implicit velocity term (position - prev), which
+		// Particle.update() below then reads and re-applies again on top of
+		// the correction, within the very same frame. For a hard/stiff
+		// constraint (e.g. a collision wall) that's an undamped feedback
+		// loop: each frame's correction becomes part of next frame's
+		// "velocity", which gets corrected again, compounding — in testing
+		// this was enough to blow a particle system up within a couple of
+		// seconds. See the @fils/phy README's "v0.1.0 — constraint/spring
+		// ordering change" section for the full writeup and what to check in
+		// projects still pinned to <0.1.0.
+		let dead = [];
+		let pl = this.particles.length;
+		for(let pi=0; pi<pl; pi++) {
+			let p = this.particles[pi];
+			p.update();
+			if(p.dead) dead.push(p);
+		}
 
 		let sl = this.springs.length;
 
@@ -164,15 +189,6 @@ class Physics {
 					this.springs[k].update();
 				}
 			}
-		}
-
-		// update all particles
-		let dead = [];
-		let pl = this.particles.length;
-		for(let pi=0; pi<pl; pi++) {
-			let p = this.particles[pi];
-			p.update();
-			if(p.dead) dead.push(p);
 		}
 
 		// remove dead particles

@@ -8,10 +8,12 @@
 import * as React from 'react';
 import { useState, useEffect, useRef } from 'react';
 import { Button, Card, Stack, Text, Spinner, Flex } from '@sanity/ui';
-import { PlayIcon, CheckmarkIcon, CloseIcon } from '@sanity/icons';
+import { PlayIcon } from '@sanity/icons/Play';
+import { CheckmarkIcon } from '@sanity/icons/Checkmark';
+import { CloseIcon } from '@sanity/icons/Close';
 import { useSecrets, SettingsView } from '@sanity/studio-secrets';
 
-interface DeployButtonConfig {
+export interface DeployButtonConfig {
   owner: string;
   repo: string;
   token?: string;
@@ -19,7 +21,7 @@ interface DeployButtonConfig {
   eventType?: string;
 }
 
-interface DeployButtonProps {
+export interface DeployButtonProps {
   config: DeployButtonConfig;
   title?: string;
   deploymentUrl?: string;
@@ -43,7 +45,7 @@ interface WorkflowRunsResponse {
   workflow_runs: WorkflowRun[];
 }
 
-const DeployButton = ({ 
+export const DeployButton = ({ 
   config,
   title = "🚀 Site Deployment",
   deploymentUrl,
@@ -102,8 +104,9 @@ const DeployButton = ({
     try {
       console.log('Polling workflow:', runId);
       
+      const cacheBuster = `_=${Date.now()}`;
       const response = await fetch(
-        `https://api.github.com/repos/${config.owner}/${config.repo}/actions/runs/${runId}`,
+        `https://api.github.com/repos/${config.owner}/${config.repo}/actions/runs/${runId}?${cacheBuster}`,
         {
           headers: {
             'Authorization': `token ${effectiveToken}`,
@@ -145,13 +148,16 @@ const DeployButton = ({
     }
   };
 
-  // Find the workflow run
-  const findWorkflowRun = async (): Promise<void> => {
+  // Find the workflow run with retry logic
+  const findWorkflowRun = async (retryCount = 0): Promise<void> => {
+    const maxRetries = 6; // Try for 30 seconds (5s * 6)
+    
     try {
-      console.log('Looking for workflow run...');
+      console.log(`Looking for workflow run... (attempt ${retryCount + 1}/${maxRetries})`);
       
+      const cacheBuster = `_=${Date.now()}`;
       const response = await fetch(
-        `https://api.github.com/repos/${config.owner}/${config.repo}/actions/runs?per_page=10`,
+        `https://api.github.com/repos/${config.owner}/${config.repo}/actions/runs?per_page=10&${cacheBuster}`,
         {
           headers: {
             'Authorization': `token ${effectiveToken}`,
@@ -179,23 +185,42 @@ const DeployButton = ({
         setDeployState('deploying');
         setMessage('🚀 Deployment started...');
         
-        // Start polling every 5 seconds
+        // Start polling every 3 seconds (faster response)
         intervalRef.current = setInterval(() => {
           pollWorkflowStatus(recentRun.id);
-        }, 5000);
+        }, 3000);
         
         // Initial poll
         pollWorkflowStatus(recentRun.id);
+        
+      } else if (retryCount < maxRetries) {
+        // Retry after 5 seconds
+        console.log(`Workflow not found yet, retrying in 5s... (${retryCount + 1}/${maxRetries})`);
+        setMessage(`⏳ Waiting for workflow to start... (${retryCount + 1}/${maxRetries})`);
+        setTimeout(() => {
+          findWorkflowRun(retryCount + 1);
+        }, 5000);
+        
       } else {
-        console.log('No recent workflow found');
+        console.log('No recent workflow found after retries');
         setDeployState('error');
         setMessage('❌ Could not find workflow run - check if workflow exists');
+        monitoringRef.current = false;
       }
     } catch (error) {
       console.error('Error finding workflow:', error);
       const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-      setDeployState('error');
-      setMessage(`❌ Error finding workflow: ${errorMessage}`);
+      
+      if (retryCount < maxRetries) {
+        console.log(`Error finding workflow, retrying... (${retryCount + 1}/${maxRetries})`);
+        setTimeout(() => {
+          findWorkflowRun(retryCount + 1);
+        }, 5000);
+      } else {
+        setDeployState('error');
+        setMessage(`❌ Error finding workflow: ${errorMessage}`);
+        monitoringRef.current = false;
+      }
     }
   };
 
@@ -282,7 +307,7 @@ const DeployButton = ({
   if (!config || !config.owner || !config.repo) {
     return (
       <Card padding={4} radius={2} shadow={1} tone="critical">
-        <Stack space={3}>
+        <Stack gap={3}>
           <Text size={2} weight="semibold">
             ❌ Deploy Button Configuration Error
           </Text>
@@ -298,7 +323,7 @@ const DeployButton = ({
   if (showSettings && !effectiveToken) {
     return (
       <Card padding={4} radius={2} shadow={1}>
-        <Stack space={3}>
+        <Stack gap={3}>
           <Text size={2} weight="semibold">
             🔐 {title} - Setup Required
           </Text>
@@ -322,7 +347,7 @@ const DeployButton = ({
   if (!effectiveToken) {
     return (
       <Card padding={4} radius={2} shadow={1} tone="critical">
-        <Stack space={3}>
+        <Stack gap={3}>
           <Text size={2} weight="semibold">
             ❌ Authentication Required
           </Text>
@@ -332,7 +357,7 @@ const DeployButton = ({
           <Button
             tone="primary"
             mode="ghost"
-            size={1}
+            fontSize={1}
             onClick={() => setShowSettings(true)}
           >
             Configure Token
@@ -346,7 +371,7 @@ const DeployButton = ({
 
   return (
     <Card padding={4} radius={2} shadow={1}>
-      <Stack space={3}>
+      <Stack gap={3}>
         <Text size={2} weight="semibold">
           {title}
         </Text>
@@ -356,8 +381,8 @@ const DeployButton = ({
             tone={buttonProps.tone}
             disabled={buttonProps.disabled}
             onClick={triggerDeploy}
-            size={3}
-            style={{ 
+            fontSize={3}
+            style={{
               width: '100%',
               maxWidth: '360px',
             }}
@@ -407,7 +432,7 @@ const DeployButton = ({
             rel="noopener noreferrer"
             tone="primary"
             mode="ghost"
-            size={3}
+            fontSize={3}
           >
             🌐 View Live Site
           </Button>
@@ -420,5 +445,3 @@ const DeployButton = ({
     </Card>
   );
 };
-
-export default DeployButton;
