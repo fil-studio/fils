@@ -68,7 +68,7 @@ export class VFXRenderer {
 
     constructor(renderer:WebGLRenderer, width:number, height:number, settings?:VFXCompSettings) {
         this.rnd = renderer;
-        const pr = this.rnd.pixelRatio || window.devicePixelRatio;
+        const pr = window.devicePixelRatio;
 
         const w = width * pr;
         const h = height * pr;
@@ -123,7 +123,7 @@ export class VFXRenderer {
     }
 
     setSize(width:number, height:number) {
-        const pr = this.rnd.pixelRatio || window.devicePixelRatio;
+        const pr = window.devicePixelRatio;
         const w = width * pr;
         const h = height * pr;
 

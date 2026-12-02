@@ -17,11 +17,11 @@
 		"lib"
 	],
 	"devDependencies": {
-		"@types/three": "^0.164.1",
-		"typescript": "^4.8.4"
+		"@types/three": "^0.187.0",
+		"typescript": "^5.9.3"
 	},
 	"peerDependencies": {
-		"three": "^0.164.1"
+		"three": "*"
 	},
 	"dependencies": {
 		"@fils/gfx": "0.1.4",

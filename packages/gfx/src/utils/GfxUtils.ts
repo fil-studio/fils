@@ -70,7 +70,7 @@ export function getWindowSize(): Size {
  * @returns texture's Size
  */
 export function getTextureSize(texture:Texture): Size {
-	return texture.image;
+	return texture.image as Size;
 }
 
 /**
@@ -79,7 +79,7 @@ export function getTextureSize(texture:Texture): Size {
  * @returns texture's ratio
  */
 export function getTextureRatio(texture:Texture): number {
-	return getRatio(texture.image);
+	return getRatio(texture.image as Size);
 }
 
 /**
@@ -107,8 +107,8 @@ export function fitRectToViewport (rect:Size, viewport:Size=getWindowSize(), fit
  * @returns Target Size
  */
 export function getTextureViewportRect(texture:Texture, viewport:Size=getWindowSize(), fit:FitType='cover'): Size {
-	const scl = fitRectToViewport(texture.image, viewport, fit);
-	const tSize = texture.image;
+	const tSize = texture.image as Size;
+	const scl = fitRectToViewport(tSize, viewport, fit);
 	return {
 		width: tSize.width * scl,
 		height: tSize.height * scl
